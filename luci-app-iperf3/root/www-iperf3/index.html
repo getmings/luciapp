@@ -1,0 +1,392 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>iperf3 测速</title>
+<style>
+:root{--bg:#f5f6f8;--card:#fff;--fg:#1d2330;--mut:#6b7385;--bd:#dde1e8;--pri:#2563eb;--ok:#16a34a;--bad:#dc2626;--c1:#2563eb;--c2:#f59e0b;--grid:#e6e9ef;color-scheme:light dark}
+@media(prefers-color-scheme:dark){:root{--bg:#12141a;--card:#1b1f29;--fg:#e6e9f0;--mut:#8b93a7;--bd:#2c3240;--pri:#4f8cff;--c1:#4f8cff;--grid:#2a303c}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+.wrap{max-width:1000px;margin:0 auto;padding:16px}
+header{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px}
+h1{font-size:20px;margin:0}h2{font-size:15px;margin:0 0 10px}
+.mut{color:var(--mut);font-size:12px}
+.pill{display:inline-block;padding:2px 10px;border-radius:12px;background:var(--bd);margin-left:6px;font-size:12px}
+.pill.on{background:var(--ok);color:#fff}.pill.off{background:var(--bad);color:#fff}
+.tabs{display:flex;gap:4px;margin-bottom:12px}
+.tabs button{flex:1;padding:9px;border:1px solid var(--bd);background:var(--card);color:var(--fg);border-radius:8px;cursor:pointer;font-size:14px}
+.tabs button.on{background:var(--pri);border-color:var(--pri);color:#fff}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:14px;margin-bottom:12px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
+label{display:flex;flex-direction:column;gap:3px;font-size:12px;color:var(--mut)}
+input,select{padding:6px 8px;border:1px solid var(--bd);border-radius:6px;background:var(--bg);color:var(--fg);font-size:14px;min-width:0}
+label.chk{flex-direction:row;align-items:center;gap:6px;color:var(--fg)}
+label.chk input{width:auto}
+button.btn{padding:8px 18px;border:0;border-radius:6px;background:var(--pri);color:#fff;font-size:14px;cursor:pointer}
+button.btn.stop{background:var(--bad)}button.btn:disabled{opacity:.45;cursor:not-allowed}
+button.ps{padding:4px 10px;border:1px solid var(--bd);border-radius:14px;background:transparent;color:var(--fg);cursor:pointer;font-size:12px}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:12px}
+details.adv{margin-top:10px}details.adv summary{cursor:pointer;color:var(--mut)}
+.msg{font-size:12px;color:var(--mut);word-break:break-all}.msg.err{color:var(--bad)}
+.stats{display:flex;flex-wrap:wrap;gap:16px;margin-bottom:8px}
+.stat{min-width:200px}.stat .lbl{font-size:12px;color:var(--mut)}
+.stat .big{font-size:30px;font-weight:600;line-height:1.2}.stat .sub{font-size:12px;color:var(--mut)}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:5px}
+canvas{width:100%;height:240px;display:block}
+pre{margin:0;font:12px/1.45 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;word-break:break-all}
+.raw{max-height:260px;overflow:auto}
+.tw{max-height:260px;overflow:auto}
+table{width:100%;border-collapse:collapse;font-size:12px}
+th,td{padding:3px 8px;text-align:right;border-bottom:1px solid var(--bd);white-space:nowrap}
+th:first-child,td:first-child{text-align:left}
+th{position:sticky;top:0;background:var(--card);color:var(--mut);font-weight:500}
+.hide{display:none!important}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+  <div><h1>iperf3 测速</h1><div class="mut" id="ver">加载中…</div></div>
+  <div><span class="pill" id="pC">客户端：-</span><span class="pill" id="pS">服务端：-</span></div>
+</header>
+
+<nav class="tabs">
+  <button data-tab="client" class="on">客户端（主动测速）</button>
+  <button data-tab="server">服务端（等待对端测速）</button>
+</nav>
+
+<section id="tab-client">
+  <div class="card">
+    <h2>测速参数</h2>
+    <div style="margin-bottom:10px">
+      <button class="ps" data-preset="tcp1">TCP 单线程</button>
+      <button class="ps" data-preset="tcp8">TCP 8 线程</button>
+      <button class="ps" data-preset="down">下载测试 (-R)</button>
+      <button class="ps" data-preset="bidir">双向同时</button>
+      <button class="ps" data-preset="udp">UDP 100M</button>
+      <button class="ps" data-preset="udpmax">UDP 不限速</button>
+    </div>
+    <div class="grid">
+      <label>服务端地址<input id="c_host" class="persist" list="hosts" placeholder="如 192.168.2.1"></label>
+      <label>端口<input id="c_port" class="persist" type="number" min="1" max="65535" value="5201"></label>
+      <label>协议<select id="c_proto" class="persist"><option value="tcp">TCP</option><option value="udp">UDP</option></select></label>
+      <label>方向<select id="c_dir" class="persist"><option value="up">上传（本机→对端）</option><option value="down">下载（对端→本机）</option><option value="bidir">双向同时</option></select></label>
+      <label>时长（秒）<input id="c_dur" class="persist" type="number" min="1" max="3600" value="10"></label>
+      <label>并发流数 (-P)<input id="c_par" class="persist" type="number" min="1" max="128" value="1"></label>
+      <label>报告间隔（秒）<input id="c_int" class="persist" type="number" min="0.1" max="60" step="0.1" value="1"></label>
+      <label>带宽限制 (-b)<input id="c_bw" class="persist" placeholder="UDP 如 100M；0=不限"></label>
+    </div>
+    <details class="adv"><summary>高级参数</summary>
+      <div class="grid" style="margin-top:10px">
+        <label>预热忽略秒数 (-O)<input id="c_omit" class="persist" type="number" min="0" max="60"></label>
+        <label>包长 (-l)<input id="c_len" class="persist" type="number" placeholder="如 1400"></label>
+        <label class="only-tcp">TCP 窗口 (-w)<input id="c_win" class="persist" placeholder="如 256K"></label>
+        <label class="only-tcp">MSS (-M)<input id="c_mss" class="persist" type="number" placeholder="如 1460"></label>
+        <label class="only-tcp">拥塞算法 (-C)<input id="c_cc" class="persist" placeholder="如 bbr / cubic"></label>
+        <label>TOS (-S)<input id="c_tos" class="persist" type="number" min="0" max="255"></label>
+        <label>IP 版本<select id="c_ip" class="persist"><option value="">自动</option><option value="4">仅 IPv4 (-4)</option><option value="6">仅 IPv6 (-6)</option></select></label>
+        <label>绑定本机地址 (-B)<input id="c_bind" class="persist" placeholder="可选"></label>
+        <label class="chk only-tcp"><input id="c_nd" class="persist" type="checkbox">禁用 Nagle (-N)</label>
+        <label class="chk"><input id="c_zc" class="persist" type="checkbox">零拷贝 (-Z)</label>
+      </div>
+    </details>
+    <div class="row">
+      <button class="btn" id="c_start">开始测速</button>
+      <button class="btn stop" id="c_stop" disabled>停止</button>
+      <span class="msg" id="c_msg"></span>
+    </div>
+    <datalist id="hosts"></datalist>
+  </div>
+  <div id="c_res"></div>
+</section>
+
+<section id="tab-server" class="hide">
+  <div class="card">
+    <h2>服务端</h2>
+    <div class="grid">
+      <label>监听端口<input id="s_port" class="persist" type="number" min="1" max="65535" value="5201"></label>
+      <label>IP 版本<select id="s_ip" class="persist"><option value="">自动</option><option value="4">仅 IPv4 (-4)</option><option value="6">仅 IPv6 (-6)</option></select></label>
+      <label>绑定地址 (-B)<input id="s_bind" class="persist" placeholder="可选"></label>
+    </div>
+    <div class="row">
+      <button class="btn" id="s_start">启动服务端</button>
+      <button class="btn stop" id="s_stop" disabled>停止服务端</button>
+      <span class="msg" id="s_msg"></span>
+    </div>
+    <p class="mut" id="s_hint" style="margin-bottom:0"></p>
+  </div>
+  <div id="s_res"></div>
+</section>
+</div>
+
+<script>
+'use strict';
+const $ = (s, r) => (r || document).querySelector(s);
+const TAGNAME = {'TX-C':'上传 TX（本机发送）','RX-C':'下载 RX（本机接收）','TX-S':'服务端发送','RX-S':'服务端接收'};
+
+async function api(action, data) {
+  const r = await fetch('cgi-bin/iperf3', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json', 'X-Requested-With': 'iperf3-web'},
+    body: JSON.stringify(Object.assign({action}, data || {})),
+    cache: 'no-store'
+  });
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  return r.json();
+}
+
+function fmt(m) {
+  if (m >= 1000) return (m / 1000).toFixed(2) + ' Gbps';
+  if (m >= 1) return m.toFixed(m >= 100 ? 1 : 2) + ' Mbps';
+  return (m * 1000).toFixed(1) + ' Kbps';
+}
+function nice(v) {
+  if (!(v > 0)) return 1;
+  const p = Math.pow(10, Math.floor(Math.log10(v))), m = v / p;
+  return (m <= 1 ? 1 : m <= 2 ? 2 : m <= 5 ? 5 : 10) * p;
+}
+
+/* ---------- canvas line chart ---------- */
+class Chart {
+  constructor(cv) { this.cv = cv; this.series = []; }
+  draw() {
+    const cv = this.cv, dpr = window.devicePixelRatio || 1, w = cv.clientWidth, h = cv.clientHeight;
+    if (!w || !h) return;
+    if (cv.width !== Math.round(w * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
+    const g = cv.getContext('2d');
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.clearRect(0, 0, w, h);
+    const st = getComputedStyle(document.documentElement);
+    const grid = st.getPropertyValue('--grid').trim(), mut = st.getPropertyValue('--mut').trim();
+    const L = 56, R = 14, T = 12, B = 26, pw = w - L - R, ph = h - T - B;
+    let xm = 1, ym = 0;
+    for (const s of this.series) for (const p of s.pts) { xm = Math.max(xm, p[0]); ym = Math.max(ym, p[1]); }
+    ym = nice(Math.max(ym * 1.1, 0.1));
+    const ax = v => v >= 1000 ? +(v / 1000).toFixed(2) + 'G' : +v.toFixed(v < 10 ? 2 : 0) + 'M';
+    g.font = '11px system-ui'; g.lineWidth = 1; g.strokeStyle = grid; g.fillStyle = mut;
+    g.textAlign = 'right'; g.textBaseline = 'middle';
+    for (let i = 0; i <= 4; i++) {
+      const y = T + ph - ph * i / 4;
+      g.beginPath(); g.moveTo(L, y); g.lineTo(L + pw, y); g.stroke();
+      g.fillText(ax(ym * i / 4), L - 6, y);
+    }
+    g.textAlign = 'center'; g.textBaseline = 'top';
+    const step = Math.max(1, nice(xm / 6));
+    for (let x = 0; x <= xm + 1e-9; x += step) {
+      const px = L + pw * x / xm;
+      g.fillText(String(+x.toFixed(1)) + 's', px, T + ph + 6);
+    }
+    g.lineWidth = 2; g.lineJoin = 'round';
+    for (const s of this.series) {
+      if (!s.pts.length) continue;
+      g.strokeStyle = g.fillStyle = st.getPropertyValue(s.color).trim();
+      g.beginPath();
+      s.pts.forEach((p, i) => {
+        const px = L + pw * p[0] / xm, py = T + ph - ph * p[1] / ym;
+        i ? g.lineTo(px, py) : g.moveTo(px, py);
+      });
+      g.stroke();
+      const q = s.pts[s.pts.length - 1];
+      g.beginPath(); g.arc(L + pw * q[0] / xm, T + ph - ph * q[1] / ym, 3.5, 0, 7); g.fill();
+    }
+  }
+}
+
+/* ---------- parse iperf3 text output and render ---------- */
+const LINE = /^\[\s*(\w+)\](?:\[(\w+-[CS])\])?\s+([\d.]+)-([\d.]+)\s+sec\s+([\d.]+)\s+([KMGT]?)Bytes\s+([\d.]+)\s+([KMGT]?)bits\/sec(.*)$/;
+const UNIT = {'': 1e-6, K: 1e-3, M: 1, G: 1e3, T: 1e6};
+
+const TPL = `
+<div class="card"><div class="stats"></div><canvas></canvas></div>
+<div class="card"><h2>结果汇总</h2><pre class="summ mut">等待数据…</pre></div>
+<div class="card"><h2>区间明细</h2><div class="tw"><table>
+<thead><tr><th>区间 (s)</th><th>方向</th><th>速率</th><th>重传</th><th>CWND</th><th>抖动</th><th>丢包</th></tr></thead>
+<tbody></tbody></table></div></div>
+<details class="card"><summary>原始输出</summary><pre class="raw"></pre></details>`;
+
+class Session {
+  constructor(root, kind) {
+    this.kind = kind; this.root = root;
+    root.innerHTML = TPL;
+    this.chart = new Chart($('canvas', root));
+    this.resetAll();
+  }
+  resetAll() { this.clearData(); this.raw = ''; this.buf = ''; this.id = 0; this.off = 0; }
+  clearData() { this.ent = new Map(); this.summ = []; this.dirty = true; }
+  feed(text) {
+    this.raw += text;
+    if (this.raw.length > 200000) this.raw = this.raw.slice(-100000);
+    this.buf += text;
+    const lines = this.buf.split('\n');
+    this.buf = lines.pop();
+    for (const l of lines) this.line(l.replace(/\r$/, ''));
+    this.dirty = true;
+  }
+  line(l) {
+    const m = LINE.exec(l);
+    if (!m) {
+      if (this.kind === 'server' && /Accepted connection|Server listening/.test(l)) this.clearData();
+      return;
+    }
+    const id = m[1], tag = m[2] || '', s = +m[3], e = +m[4], mbps = +m[7] * UNIT[m[8]], rest = m[9];
+    if (/sender|receiver/.test(rest)) { this.summ.push(l.replace(/^\[\s*\w+\](\[\w+-[CS]\])?\s*/, (a, t) => (t || '') + ' ')); return; }
+    if (/omitted/.test(rest)) return;
+    const key = tag + '|' + s;
+    const x = this.ent.get(key) || {tag, start: s, end: e, y: 0, sum: false, retr: null, cwnd: '', jit: '', lost: ''};
+    const isSum = id === 'SUM';
+    if (x.sum && !isSum) return;
+    if (isSum) { x.sum = true; x.y = mbps; x.retr = null; x.lostN = 0; x.totN = 0; } else x.y += mbps;
+    let t;
+    if ((t = /^\s+(\d+)\s+([\d.]+\s*\w?Bytes)/.exec(rest))) { x.retr = (x.retr || 0) + +t[1]; x.cwnd = t[2]; }
+    if ((t = /([\d.]+)\s+ms\s+(\d+)\/(\d+)\s+\(([^)]+)%\)/.exec(rest))) {
+      x.jit = t[1] + ' ms';
+      x.lostN = (x.lostN || 0) + +t[2]; x.totN = (x.totN || 0) + +t[3];
+      x.lost = x.lostN + '/' + x.totN + ' (' + (x.totN ? (100 * x.lostN / x.totN).toFixed(2) : t[4]) + '%)';
+    }
+    this.ent.set(key, x);
+  }
+  render() {
+    if (!this.dirty) return;
+    this.dirty = false;
+    const rows = [...this.ent.values()].sort((a, b) => a.start - b.start || a.tag.localeCompare(b.tag));
+    const tags = [...new Set(rows.map(r => r.tag))];
+    const cols = ['--c1', '--c2'];
+    this.chart.series = tags.map((t, i) => ({color: cols[i % 2], pts: rows.filter(r => r.tag === t).map(r => [r.end, r.y])}));
+    this.chart.draw();
+    $('.stats', this.root).innerHTML = tags.length ? tags.map((t, i) => {
+      const ys = rows.filter(r => r.tag === t).map(r => r.y);
+      const avg = ys.reduce((a, b) => a + b, 0) / ys.length;
+      return `<div class="stat"><div class="lbl"><span class="dot" style="background:var(${cols[i % 2]})"></span>${TAGNAME[t] || '实时速率'}</div>
+        <div class="big">${fmt(ys[ys.length - 1])}</div>
+        <div class="sub">平均 ${fmt(avg)} · 峰值 ${fmt(Math.max(...ys))} · 最低 ${fmt(Math.min(...ys))}</div></div>`;
+    }).join('') : '<div class="mut">等待数据…</div>';
+    const tb = $('tbody', this.root);
+    tb.innerHTML = rows.slice(-400).map(r => `<tr><td>${r.start.toFixed(2)}–${r.end.toFixed(2)}</td><td>${TAGNAME[r.tag] ? r.tag : '-'}</td><td>${fmt(r.y)}</td><td>${r.retr == null ? '-' : r.retr}</td><td>${r.cwnd || '-'}</td><td>${r.jit || '-'}</td><td>${r.lost || '-'}</td></tr>`).join('');
+    const tw = tb.closest('.tw'); tw.scrollTop = tw.scrollHeight;
+    const sm = $('.summ', this.root);
+    sm.textContent = this.summ.length ? this.summ.join('\n') : '测试结束后显示 sender / receiver 汇总';
+    const raw = $('.raw', this.root); raw.textContent = this.raw; raw.scrollTop = raw.scrollHeight;
+  }
+}
+
+/* ---------- page logic ---------- */
+const C = new Session($('#c_res'), 'client'), S = new Session($('#s_res'), 'server');
+const KEY = 'iperf3web.v1';
+
+function save() {
+  const o = {};
+  document.querySelectorAll('.persist').forEach(e => o[e.id] = e.type === 'checkbox' ? e.checked : e.value);
+  try { localStorage.setItem(KEY, JSON.stringify(o)); } catch (e) {}
+}
+function load() {
+  try {
+    const o = JSON.parse(localStorage.getItem(KEY) || '{}');
+    for (const id in o) { const e = document.getElementById(id); if (e) e.type === 'checkbox' ? e.checked = o[id] : e.value = o[id]; }
+    const hs = JSON.parse(localStorage.getItem(KEY + '.hosts') || '[]');
+    $('#hosts').innerHTML = hs.map(h => `<option value="${h.replace(/[^\w.:%-]/g, '')}">`).join('');
+  } catch (e) {}
+}
+function remember(h) {
+  try {
+    let hs = JSON.parse(localStorage.getItem(KEY + '.hosts') || '[]').filter(x => x !== h);
+    hs.unshift(h); localStorage.setItem(KEY + '.hosts', JSON.stringify(hs.slice(0, 8)));
+    load();
+  } catch (e) {}
+}
+function msg(id, t, err) { const e = $('#' + id); e.textContent = t; e.className = 'msg' + (err ? ' err' : ''); }
+const val = id => $('#' + id).value.trim();
+const numv = id => { const v = val(id); return v === '' ? null : +v; };
+
+function applyProto() {
+  const udp = val('c_proto') === 'udp';
+  document.querySelectorAll('.only-tcp').forEach(e => e.classList.toggle('hide', udp));
+}
+
+const PRESETS = {
+  tcp1:  {c_proto: 'tcp', c_dir: 'up', c_par: 1, c_bw: ''},
+  tcp8:  {c_proto: 'tcp', c_dir: 'up', c_par: 8, c_bw: ''},
+  down:  {c_proto: 'tcp', c_dir: 'down', c_par: 4, c_bw: ''},
+  bidir: {c_proto: 'tcp', c_dir: 'bidir', c_par: 1, c_bw: ''},
+  udp:   {c_proto: 'udp', c_dir: 'up', c_par: 1, c_bw: '100M'},
+  udpmax:{c_proto: 'udp', c_dir: 'up', c_par: 1, c_bw: '0'}
+};
+document.querySelectorAll('[data-preset]').forEach(b => b.onclick = () => {
+  const p = PRESETS[b.dataset.preset];
+  for (const id in p) $('#' + id).value = p[id];
+  applyProto(); save();
+});
+
+document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
+  document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x === b));
+  for (const t of ['client', 'server']) $('#tab-' + t).classList.toggle('hide', t !== b.dataset.tab);
+  C.dirty = S.dirty = true; C.render(); S.render();
+});
+
+$('#c_start').onclick = async () => {
+  const host = val('c_host');
+  if (!host) return msg('c_msg', '请填写服务端地址', 1);
+  const p = {
+    host, port: numv('c_port'), proto: val('c_proto'), direction: val('c_dir'),
+    duration: numv('c_dur'), parallel: numv('c_par'), interval: numv('c_int'), bitrate: val('c_bw'),
+    length: numv('c_len'), window: val('c_win'), mss: numv('c_mss'), omit: numv('c_omit'),
+    congestion: val('c_cc'), tos: numv('c_tos'), nodelay: $('#c_nd').checked, zerocopy: $('#c_zc').checked,
+    ipver: val('c_ip'), bind: val('c_bind')
+  };
+  save(); C.resetAll();
+  try {
+    const r = await api('start_client', p);
+    if (r.ok) { msg('c_msg', '$ ' + r.cmd); remember(host); } else msg('c_msg', r.error, 1);
+  } catch (e) { msg('c_msg', '请求失败：' + e.message, 1); }
+};
+$('#c_stop').onclick = () => api('stop_client').catch(() => {});
+
+$('#s_start').onclick = async () => {
+  save(); S.resetAll();
+  try {
+    const r = await api('start_server', {port: numv('s_port'), ipver: val('s_ip'), bind: val('s_bind')});
+    msg('s_msg', r.ok ? '$ ' + r.cmd : r.error, !r.ok);
+  } catch (e) { msg('s_msg', '请求失败：' + e.message, 1); }
+};
+$('#s_stop').onclick = () => api('stop_server').catch(() => {});
+
+function updHint(port) {
+  $('#s_hint').textContent = '对端路由器/电脑测速时，服务端地址填本机可达的 IP（当前访问地址：' + location.hostname + '），端口 ' + (port || val('s_port') || 5201) + '。若对端在本机 WAN 侧，请在 LuCI 设置里勾选“允许 WAN 访问服务端”。';
+}
+
+let lastC = null, lastS = null;
+async function tick() {
+  try {
+    const r = await api('poll', {client: {id: C.id, off: C.off}, server: {id: S.id, off: S.off}});
+    if (r.ok) {
+      for (const [ss, L] of [[C, r.client_log], [S, r.server_log]]) {
+        if (L.reset) ss.resetAll();
+        if (L.data) ss.feed(L.data);
+        ss.id = L.id; ss.off = L.offset;
+        ss.render();
+      }
+      const c = r.client.running, s = r.server.running;
+      $('#pC').textContent = '客户端：' + (c ? '测试中' : '空闲'); $('#pC').className = 'pill' + (c ? ' on' : '');
+      $('#pS').textContent = '服务端：' + (s ? '监听 :' + r.server.port : '未运行'); $('#pS').className = 'pill' + (s ? ' on' : '');
+      $('#c_start').disabled = c; $('#c_stop').disabled = !c;
+      $('#s_start').disabled = s; $('#s_stop').disabled = !s;
+      if (lastC && !c && /error|unable/i.test(C.raw.split('\n').slice(-6).join('\n'))) msg('c_msg', '测试异常结束，请查看“原始输出”', 1);
+      lastC = c; lastS = s;
+      updHint(r.server.port);
+    }
+  } catch (e) {
+    $('#pC').textContent = '连接后端失败'; $('#pC').className = 'pill off';
+  }
+  setTimeout(tick, 800);
+}
+
+window.addEventListener('resize', () => { C.chart.draw(); S.chart.draw(); });
+$('#c_proto').addEventListener('change', applyProto);
+document.querySelectorAll('.persist').forEach(e => e.addEventListener('change', save));
+load(); applyProto(); updHint();
+api('info').then(r => { $('#ver').textContent = r.installed ? r.version : '未安装 iperf3（opkg install iperf3）'; }).catch(() => { $('#ver').textContent = '后端无响应'; });
+tick();
+</script>
+</body>
+</html>

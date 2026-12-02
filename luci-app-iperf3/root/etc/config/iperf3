@@ -1,0 +1,8 @@
+config iperf3 'main'
+	option web_enabled '0'
+	option web_port '5280'
+	option web_auth '1'
+	option server_autostart '0'
+	option server_port '5201'
+	option wan_server '0'
+	option wan_web '0'

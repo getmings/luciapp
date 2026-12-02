@@ -1,0 +1,14 @@
+{
+	"admin/services/iperf3": {
+		"title": "iperf3 测速",
+		"order": 90,
+		"action": {
+			"type": "view",
+			"path": "iperf3/settings"
+		},
+		"depends": {
+			"acl": [ "luci-app-iperf3" ],
+			"uci": { "iperf3": true }
+		}
+	}
+}

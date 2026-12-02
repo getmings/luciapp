@@ -1,0 +1,14 @@
+{
+	"luci-app-iperf3": {
+		"description": "Grant access to iperf3 speed test settings",
+		"read": {
+			"ubus": {
+				"service": [ "list" ]
+			},
+			"uci": [ "iperf3" ]
+		},
+		"write": {
+			"uci": [ "iperf3" ]
+		}
+	}
+}

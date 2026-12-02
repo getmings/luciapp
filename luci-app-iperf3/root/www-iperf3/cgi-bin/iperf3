@@ -1,0 +1,291 @@
+#!/usr/bin/ucode
+'use strict';
+
+import * as fs from 'fs';
+
+const IPERF = '/usr/bin/iperf3';
+const LOGDIR = '/tmp/iperf3-web';
+const LOGS = { client: LOGDIR + '/client.log', server: LOGDIR + '/server.log' };
+
+const HOSTRE = /^[A-Za-z0-9._:%-]+$/;
+const BWRE = /^[0-9]+(\.[0-9]+)?[KkMmGg]?(\/[0-9]+)?$/;
+const WINRE = /^[0-9]+[KkMm]?$/;
+const CCRE = /^[a-z0-9_]+$/;
+
+function reply(obj, status) {
+	print('Status: ' + (status || '200 OK') + '\r\n');
+	print('Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n');
+	print(sprintf('%J', obj));
+	exit(0);
+}
+
+function bad(msg) {
+	return { ok: false, error: msg };
+}
+
+function num(v, lo, hi) {
+	if (v == null || v === '')
+		return null;
+	let n = v;
+	if (type(v) == 'string') {
+		if (!match(v, /^-?[0-9]+(\.[0-9]+)?$/))
+			return null;
+		n = +v;
+	}
+	if (type(n) != 'int' && type(n) != 'double')
+		return null;
+	if (n < lo || n > hi)
+		return null;
+	return n;
+}
+
+function opt(v, lo, hi, def) {
+	let n = num(v, lo, hi);
+	return (n == null) ? def : n;
+}
+
+/* find running iperf3 processes: kind = 'client' (-c) | 'server' (-s) */
+function procs(kind) {
+	let out = [];
+	for (let d in (fs.lsdir('/proc') || [])) {
+		if (!match(d, /^[0-9]+$/))
+			continue;
+		let f = fs.open('/proc/' + d + '/cmdline', 'r');
+		if (!f)
+			continue;
+		let raw = f.read('all');
+		f.close();
+		if (!raw)
+			continue;
+		let a = split(rtrim(raw, '\x00'), '\x00');
+		if (!match(a[0], /(^|\/)iperf3$/))
+			continue;
+		if (kind == 'server' && index(a, '-s') < 0)
+			continue;
+		if (kind == 'client' && index(a, '-c') < 0)
+			continue;
+		let pi = index(a, '-p');
+		push(out, { pid: +d, port: (pi >= 0) ? +a[pi + 1] : 5201 });
+	}
+	return out;
+}
+
+function kill_all(kind) {
+	let n = 0;
+	for (let p in procs(kind)) {
+		system([ '/bin/sh', '-c', 'kill "$1"', 'sh', '' + p.pid ]);
+		n++;
+	}
+	return n;
+}
+
+function spawn(log, args) {
+	fs.mkdir(LOGDIR, 0755);
+	fs.unlink(log);           /* new inode => the web page knows a new run started */
+	system([ '/bin/sh', '-c',
+		'L="$1"; shift; ( echo "$ $*"; exec "$@" ) >"$L" 2>&1 </dev/null &',
+		'sh', log, IPERF, ...args ]);
+}
+
+function logchunk(path, req) {
+	let st = fs.stat(path);
+	if (!st)
+		return { data: '', offset: 0, id: 0, reset: false };
+
+	let same = (type(req) == 'object' && req.id == st.ino);
+	let off = same ? (req.off || 0) : 0;
+	if (off > st.size)
+		off = 0;
+	if (st.size - off > 200000)
+		off = st.size - 200000;
+
+	let data = '';
+	if (st.size > off) {
+		let f = fs.open(path, 'r');
+		if (f) {
+			f.seek(off);
+			data = f.read(st.size - off) || '';
+			f.close();
+		}
+	}
+	return { data: data, offset: off + length(data), id: st.ino, reset: !same && (type(req) == 'object' && req.id != 0) };
+}
+
+function version() {
+	let p = fs.popen(IPERF + ' --version 2>&1', 'r');
+	if (!p)
+		return '';
+	let l = p.read('line');
+	p.close();
+	return trim(l || '');
+}
+
+function common_ip(a, p) {
+	if (p.ipver == '4')
+		push(a, '-4');
+	else if (p.ipver == '6')
+		push(a, '-6');
+
+	let b = trim('' + (p.bind || ''));
+	if (b != '') {
+		if (!match(b, HOSTRE) || substr(b, 0, 1) == '-')
+			return false;
+		push(a, '-B', b);
+	}
+	return true;
+}
+
+function start_client(p) {
+	if (!fs.access(IPERF, 'x'))
+		return bad('未找到 /usr/bin/iperf3，请先安装 iperf3');
+	if (length(procs('client')))
+		return bad('已有客户端测试在运行，请先停止');
+
+	let host = trim('' + (p.host || ''));
+	if (host == '' || length(host) > 253 || !match(host, HOSTRE) || substr(host, 0, 1) == '-')
+		return bad('服务端地址无效');
+
+	let port = opt(p.port, 1, 65535, 5201);
+	let dur = opt(p.duration, 1, 3600, 10);
+	let par = opt(p.parallel, 1, 128, 1);
+	let intv = opt(p.interval, 0.1, 60, 1);
+
+	let a = [ '-c', host, '-p', '' + port, '-t', '' + dur, '-i', '' + intv,
+		'--forceflush', '--connect-timeout', '5000' ];
+
+	if (par > 1)
+		push(a, '-P', '' + par);
+
+	let udp = (p.proto == 'udp');
+	if (udp)
+		push(a, '-u');
+
+	if (p.direction == 'down')
+		push(a, '-R');
+	else if (p.direction == 'bidir')
+		push(a, '--bidir');
+
+	let bw = trim('' + (p.bitrate || ''));
+	if (bw != '') {
+		if (!match(bw, BWRE))
+			return bad('带宽格式无效，例如 100M、1G、0（不限）');
+		push(a, '-b', bw);
+	}
+
+	let len = num(p.length, 1, 1048576);
+	if (len != null)
+		push(a, '-l', '' + len);
+
+	let omit = num(p.omit, 0, 60);
+	if (omit != null && omit > 0)
+		push(a, '-O', '' + omit);
+
+	let tos = num(p.tos, 0, 255);
+	if (tos != null)
+		push(a, '-S', '' + tos);
+
+	if (!udp) {
+		let win = trim('' + (p.window || ''));
+		if (win != '') {
+			if (!match(win, WINRE))
+				return bad('窗口大小格式无效，例如 256K、1M');
+			push(a, '-w', win);
+		}
+		let mss = num(p.mss, 88, 9000);
+		if (mss != null)
+			push(a, '-M', '' + mss);
+		let cc = trim('' + (p.congestion || ''));
+		if (cc != '') {
+			if (!match(cc, CCRE))
+				return bad('拥塞算法名称无效');
+			push(a, '-C', cc);
+		}
+		if (p.nodelay)
+			push(a, '-N');
+	}
+
+	if (p.zerocopy)
+		push(a, '-Z');
+
+	if (!common_ip(a, p))
+		return bad('绑定地址无效');
+
+	spawn(LOGS.client, a);
+	return { ok: true, cmd: 'iperf3 ' + join(' ', a) };
+}
+
+function start_server(p) {
+	if (!fs.access(IPERF, 'x'))
+		return bad('未找到 /usr/bin/iperf3，请先安装 iperf3');
+	if (length(procs('server')))
+		return bad('服务端已在运行');
+
+	let port = opt(p.port, 1, 65535, 5201);
+	let a = [ '-s', '-p', '' + port, '-i', '1', '--forceflush' ];
+
+	if (!common_ip(a, p))
+		return bad('绑定地址无效');
+
+	spawn(LOGS.server, a);
+	return { ok: true, cmd: 'iperf3 ' + join(' ', a), port: port };
+}
+
+/* ---------------- request handling ---------------- */
+
+if (getenv('REQUEST_METHOD') != 'POST')
+	reply(bad('POST only'), '405 Method Not Allowed');
+
+/* JSON content type => cross-site forms cannot send it without a CORS preflight (blocks CSRF) */
+if (index(lc(getenv('CONTENT_TYPE') || ''), 'application/json') != 0)
+	reply(bad('forbidden: Content-Type must be application/json'), '403 Forbidden');
+
+let clen = int(getenv('CONTENT_LENGTH') || 0);
+if (type(clen) != 'int' || clen <= 0 || clen > 65536)
+	reply(bad('bad request'), '400 Bad Request');
+
+let req;
+try {
+	req = json(fs.stdin.read(clen));
+}
+catch (e) {
+	req = null;
+}
+if (type(req) != 'object')
+	reply(bad('bad request'), '400 Bad Request');
+
+switch (req.action) {
+case 'info':
+	reply({ ok: true, version: version(), installed: !!fs.access(IPERF, 'x') });
+	break;
+
+case 'poll': {
+	let c = procs('client'), s = procs('server');
+	reply({
+		ok: true,
+		client: { running: length(c) > 0 },
+		server: { running: length(s) > 0, port: length(s) ? s[0].port : null },
+		client_log: logchunk(LOGS.client, req.client),
+		server_log: logchunk(LOGS.server, req.server)
+	});
+	break;
+}
+
+case 'start_client':
+	reply(start_client(req));
+	break;
+
+case 'stop_client':
+	reply({ ok: true, killed: kill_all('client') });
+	break;
+
+case 'start_server':
+	reply(start_server(req));
+	break;
+
+case 'stop_server':
+	reply({ ok: true, killed: kill_all('server') });
+	break;
+
+default:
+	reply(bad('unknown action'), '400 Bad Request');
+}
